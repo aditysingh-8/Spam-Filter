@@ -162,7 +162,7 @@ df, model, X_train, X_test, y_train, y_test, y_pred, y_prob, metrics, results = 
 st.sidebar.title("📩 SMS Spam Filter")
 page = st.sidebar.radio(
     "Navigate",
-    ["Home", "Dataset", "Model & Evaluation", "Test Your SMS", "About Project"]
+    ["Home", "Dataset", "Model & Evaluation", "Test Your SMS", "About Project"], index=3
 )
 
 st.sidebar.info("Model: TF-IDF + Multinomial Naive Bayes")
