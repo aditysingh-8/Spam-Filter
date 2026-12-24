@@ -7,14 +7,13 @@ Run:
     streamlit run app.py
 """
 
-import random
+from pathlib import Path
+
 import joblib
-import numpy as np
 import pandas as pd
 import streamlit as st
 import matplotlib.pyplot as plt
 
-from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline
@@ -33,79 +32,19 @@ st.set_page_config(
     layout="wide"
 )
 
-SEED = 42
-
 
 # ---------------------------------------------------------
-# 2. Create the same synthetic dataset as the notebook
+# 2. Load train, validation and test data from CSV files
 # ---------------------------------------------------------
+DATA_DIR = Path(__file__).parent
+
+
 @st.cache_data
-def create_dataset():
-    random.seed(SEED)
-    np.random.seed(SEED)
-
-    ham_templates = [
-        "Hi {name}, are we meeting at {time} today?",
-        "Please send me the {thing} when you get time.",
-        "Your class starts at {time} in room {room}.",
-        "I will call you after {time}.",
-        "Can you share the notes for {subject}?",
-        "The meeting has been moved to {time}.",
-        "Thanks for helping me with the {thing}.",
-        "I am on my way and will reach in {minutes} minutes.",
-        "Please remind me about the {event} tomorrow.",
-        "Are you coming to college today {name}?"
-    ]
-
-    spam_templates = [
-        "Congratulations! You have won a {prize}. Claim now at {link}.",
-        "URGENT: Your number is selected for a free {prize}. Reply WIN.",
-        "Get {discount}% discount on your next purchase. Offer ends today!",
-        "You are a lucky winner. Claim your cash reward now.",
-        "Exclusive offer! Get a free gift. Click {link} to claim.",
-        "Your reward is waiting. Send CLAIM to receive your prize.",
-        "Limited time deal: win a {prize} today. Act now!",
-        "Congratulations dear customer, claim your bonus now at {link}."
-    ]
-
-    names = ["Aman", "Riya", "Neha", "Rahul", "Karan", "Priya", "Sam"]
-    times = ["9 AM", "10:30 AM", "2 PM", "5 PM", "6 PM"]
-    things = ["assignment", "document", "photo", "file", "notes"]
-    subjects = ["Python", "Maths", "English", "Computer Science"]
-    events = ["test", "class", "meeting", "submission"]
-    prizes = ["smartphone", "gift voucher", "cash prize", "holiday package"]
-    links = ["example.com", "offer.example", "claim.example"]
-
-    def make_ham():
-        template = random.choice(ham_templates)
-        return template.format(
-            name=random.choice(names),
-            time=random.choice(times),
-            thing=random.choice(things),
-            room=random.randint(101, 305),
-            subject=random.choice(subjects),
-            minutes=random.choice([5, 10, 15, 20]),
-            event=random.choice(events)
-        )
-
-    def make_spam():
-        template = random.choice(spam_templates)
-        return template.format(
-            prize=random.choice(prizes),
-            link=random.choice(links),
-            discount=random.choice([20, 30, 40, 50, 70])
-        )
-
-    n_ham = 1600
-    n_spam = 400
-    messages = [make_ham() for _ in range(n_ham)] + [make_spam() for _ in range(n_spam)]
-    labels = ["ham"] * n_ham + ["spam"] * n_spam
-
-    combined = list(zip(messages, labels))
-    random.shuffle(combined)
-    messages, labels = zip(*combined)
-
-    return pd.DataFrame({"message": messages, "label": labels})
+def load_data():
+    return tuple(
+        pd.read_csv(DATA_DIR / f"{name}.csv")
+        for name in ("train", "validation", "test")
+    )
 
 
 # ---------------------------------------------------------
@@ -113,22 +52,15 @@ def create_dataset():
 # ---------------------------------------------------------
 @st.cache_resource
 def train_model():
-    df = create_dataset()
-    X = df["message"]
-    y = df["label"]
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.20, random_state=SEED, stratify=y
-    )
+    train_df, val_df, test_df = load_data()
+    df = pd.concat([train_df, val_df, test_df], ignore_index=True)
+    X_train, y_train = train_df["message"], train_df["label"]
+    X_val, y_val = val_df["message"], val_df["label"]
+    X_test, y_test = test_df["message"], test_df["label"]
 
     model = Pipeline([
-        ("tfidf", TfidfVectorizer(
-            lowercase=True,
-            stop_words="english",
-            ngram_range=(1, 2),
-            min_df=1
-        )),
-        ("naive_bayes", MultinomialNB())
+        ("tfidf", TfidfVectorizer(lowercase=True)),
+        ("naive_bayes", MultinomialNB(alpha=0.1))  # chosen on validation data
     ])
 
     model.fit(X_train, y_train)
@@ -144,16 +76,24 @@ def train_model():
         "ROC-AUC": roc_auc_score((y_test == "spam").astype(int), y_prob)
     }
 
+    val_pred = model.predict(X_val)
+    val_metrics = {
+        "Accuracy": accuracy_score(y_val, val_pred),
+        "Precision (spam)": precision_score(y_val, val_pred, pos_label="spam", zero_division=0),
+        "Recall (spam)": recall_score(y_val, val_pred, pos_label="spam", zero_division=0),
+        "F1-score (spam)": f1_score(y_val, val_pred, pos_label="spam", zero_division=0),
+    }
+
     results = pd.DataFrame({
         "message": X_test.values,
         "actual": y_test.values,
         "predicted": y_pred
     })
 
-    return df, model, X_train, X_test, y_train, y_test, y_pred, y_prob, metrics, results
+    return df, model, X_train, X_test, y_train, y_test, y_pred, y_prob, metrics, results, X_val, val_metrics
 
 
-df, model, X_train, X_test, y_train, y_test, y_pred, y_prob, metrics, results = train_model()
+df, model, X_train, X_test, y_train, y_test, y_pred, y_prob, metrics, results, X_val, val_metrics = train_model()
 
 
 # ---------------------------------------------------------
@@ -162,7 +102,7 @@ df, model, X_train, X_test, y_train, y_test, y_pred, y_prob, metrics, results = 
 st.sidebar.title("📩 SMS Spam Filter")
 page = st.sidebar.radio(
     "Navigate",
-    ["Home", "Dataset", "Model & Evaluation", "Test Your SMS", "About Project"], index=3
+    ["Home", "Dataset", "Model & Evaluation", "Test Your SMS", "About Project"]
 )
 
 st.sidebar.info("Model: TF-IDF + Multinomial Naive Bayes")
@@ -180,20 +120,20 @@ if page == "Home":
     )
 
     st.warning(
-        "Learning-project limitation: this app uses a synthetic dataset generated "
-        "inside the code. It demonstrates the ML workflow but is not a real-world "
-        "spam detector and its predictions are not a guarantee."
+        "Learning-project limitation: the model is trained on the English SMS Spam "
+        "Collection. New kinds of spam or other languages may be misclassified."
     )
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Total messages", f"{len(df):,}")
     col2.metric("Training messages", f"{len(X_train):,}")
-    col3.metric("Testing messages", f"{len(X_test):,}")
+    col3.metric("Validation messages", f"{len(X_val):,}")
+    col4.metric("Testing messages", f"{len(X_test):,}")
 
     st.markdown("### How the project works")
     st.markdown(
         """
-        1. **Dataset creation:** creates sample ham and spam SMS messages.
+        1. **Dataset:** loads train, validation and test CSV files.
         2. **Text processing:** TF-IDF converts text into numerical features.
         3. **Model training:** Multinomial Naive Bayes learns message patterns.
         4. **Evaluation:** checks accuracy, precision, recall, F1-score and ROC-AUC.
@@ -207,7 +147,7 @@ if page == "Home":
 # ---------------------------------------------------------
 elif page == "Dataset":
     st.title("📊 Dataset Exploration")
-    st.write("The project creates 2,000 synthetic messages: 1,600 ham and 400 spam.")
+    st.write(f"{len(df):,} unique real SMS messages: {len(X_train)} train, {len(X_val)} validation, {len(X_test)} test.")
 
     st.markdown("### Sample messages")
     st.dataframe(df.head(15), use_container_width=True)
@@ -247,7 +187,11 @@ elif page == "Model & Evaluation":
         language="text"
     )
 
-    st.markdown("### Evaluation metrics")
+    st.markdown("### Validation metrics")
+    for col, (name, score) in zip(st.columns(4), val_metrics.items()):
+        col.metric(name, f"{score:.2%}")
+
+    st.markdown("### Test metrics")
     metric_cols = st.columns(5)
     for col, (name, score) in zip(metric_cols, metrics.items()):
         col.metric(name, f"{score:.2%}")
@@ -310,7 +254,7 @@ elif page == "Test Your SMS":
             st.metric("Estimated spam probability", f"{spam_probability:.2%}")
             st.progress(float(spam_probability))
             st.caption(
-                "This is a model estimate based on synthetic training data, "
+                "This is a model estimate, "
                 "not a guarantee that a message is safe."
             )
 
@@ -328,7 +272,7 @@ elif page == "About Project":
 
         **Text representation:** TF-IDF (Term Frequency–Inverse Document Frequency).
 
-        **Dataset:** Synthetic teaching dataset generated with a fixed random seed (42).
+        **Dataset:** SMS Spam Collection (UCI), duplicates removed, split 70/15/15 into train, validation and test CSVs.
 
         **Important terms:**
         - **Spam:** An unwanted promotional or suspicious message.
@@ -340,9 +284,8 @@ elif page == "About Project":
         - **F1-score:** A balance between precision and recall.
         - **Confusion matrix:** A table showing correct and incorrect predictions.
 
-        **Limitation:** Since the dataset is generated from templates, the model may
-        not perform well on real SMS messages. A real deployment should be trained
-        and tested on a genuine, appropriately licensed SMS dataset.
+        **Limitation:** The data is mostly older English SMS, so the model may
+        miss newer scams and messages in Hindi or Hinglish.
         """
     )
 
